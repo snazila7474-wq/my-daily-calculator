@@ -1,5 +1,5 @@
 // user.js — Entitas User (My Daily Calculated)
-// Fitur: 3 Tab Terpisah + Validasi Input Ketat + Format Titik Ribuan Otomatis + IQR Outlier + Median/Mean/SD + Hapus Data
+// 3 Tab: 1) Profil & Kondisi Awal | 2) Pemasukan | 3) Pengeluaran & Kesimpulan
 
 const GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbzPeYz3aTn_inTlpNcT9RlVp3rNQEEUvimX8fTOCGvfu80GXc21_B1KJFcBNIeth2WK/exec";
 
@@ -14,6 +14,8 @@ async function fetchMasterUsersFromSheet() {
 
 const KATEGORI_HARIAN = ["Makan dan Minum", "Transportasi", "Kebutuhan Kost / Rumah", "Akademik", "Gaya Hidup", "Belanja Online / Lainnya"];
 
+const SUMBER_PEMASUKAN = ["Uang Saku Orang Tua", "Gaji / Freelance", "Beasiswa", "Hadiah / Pemberian", "Lainnya"];
+
 const METODE_BAYAR = ["Cash / Tunai", "QRIS / E-Wallet", "Transfer Bank"];
 const JENIS_KEBUTUHAN = ["Primer (Wajib)", "Sekunder / Gaya Hidup"];
 
@@ -21,7 +23,6 @@ const OPSI_TEMPAT = ["Kost", "Rumah", "Asrama", "Kontrakan"];
 const OPSI_SUMBER_DANA = ["Orang Tua atau Wali", "Orang Tua atau Wali, Penghasilan Sendiri", "Beasiswa", "Penghasilan Sendiri"];
 const OPSI_PEMASUKAN = ["< Rp 500.000", "Rp 500.000 - 1.000.000", ">Rp 1.000.000", "Rp 1.000.000 - 1.500.000", "> Rp 1.500.000"];
 
-// Mapping batas nominal pemasukan bulanan untuk evaluasi rasio pengeluaran
 const MAP_BATAS_PEMASUKAN = {
   "< Rp 500.000": 500000,
   "Rp 500.000 - 1.000.000": 1000000,
@@ -31,12 +32,13 @@ const MAP_BATAS_PEMASUKAN = {
 };
 
 const MIN_NOMINAL = 500;
-const MAX_NOMINAL = 10000000; // Batas kewajaran Rp 10 juta per transaksi harian mahasiswa
+const MAX_NOMINAL = 50000000;
 
 const STORAGE_KEY_DAILY = "mdc_daily_30_entries";
+const STORAGE_KEY_INCOME = "mdc_user_income_entries";
 const STORAGE_KEY_PROFIL = "mdc_user_profil_awal";
 
-let userActiveTab = "harian"; // 'profil' | 'harian' | 'kesimpulan'
+let userActiveTab = "pengeluaran"; // 'profil' | 'pemasukan' | 'pengeluaran'
 
 function getNowDate() {
   const now = new Date();
@@ -48,7 +50,6 @@ function getNowTime() {
   return `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
 }
 
-// Format titik ribuan otomatis saat mengetik (misal 6000 -> 6.000)
 function formatInputRupiah(el) {
   const digits = el.value.replace(/\D/g, "");
   el.value = digits ? Number(digits).toLocaleString("id-ID") : "";
@@ -79,16 +80,35 @@ function getUserDailyEntries(userId) {
 }
 
 function saveUserDailyLocal(entry) {
-  let all = JSON.parse(localStorage.getItem(STORAGE_KEY_DAILY) || "[]");
+  const all = JSON.parse(localStorage.getItem(STORAGE_KEY_DAILY) || "[]");
   all.push(entry);
   localStorage.setItem(STORAGE_KEY_DAILY, JSON.stringify(all));
 }
 
 function deleteUserDailyEntry(timestamp, userId) {
-  if (!confirm("Hapus transaksi ini dari riwayat lokal?")) return;
+  if (!confirm("Hapus transaksi pengeluaran ini?")) return;
   let all = JSON.parse(localStorage.getItem(STORAGE_KEY_DAILY) || "[]");
   all = all.filter((e) => !(e.userId === userId && e.timestamp === timestamp));
   localStorage.setItem(STORAGE_KEY_DAILY, JSON.stringify(all));
+  renderUserDashboard(getSession());
+}
+
+function getUserIncomeEntries(userId) {
+  const all = JSON.parse(localStorage.getItem(STORAGE_KEY_INCOME) || "[]");
+  return all.filter((e) => e.userId === userId).sort((a, b) => `${a.tanggal} ${a.jam || "00:00"}`.localeCompare(`${b.tanggal} ${b.jam || "00:00"}`));
+}
+
+function saveUserIncomeLocal(entry) {
+  const all = JSON.parse(localStorage.getItem(STORAGE_KEY_INCOME) || "[]");
+  all.push(entry);
+  localStorage.setItem(STORAGE_KEY_INCOME, JSON.stringify(all));
+}
+
+function deleteUserIncomeEntry(timestamp, userId) {
+  if (!confirm("Hapus data pemasukan ini?")) return;
+  let all = JSON.parse(localStorage.getItem(STORAGE_KEY_INCOME) || "[]");
+  all = all.filter((e) => !(e.userId === userId && e.timestamp === timestamp));
+  localStorage.setItem(STORAGE_KEY_INCOME, JSON.stringify(all));
   renderUserDashboard(getSession());
 }
 
@@ -100,7 +120,7 @@ async function kirimKeSpreadsheet(payload) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    return { status: "ok", message: "Berhasil dikirim ke Google Spreadsheet!" };
+    return { status: "ok", message: "Tersinkron ke Google Spreadsheet!" };
   } catch (err) {
     return { status: "error", message: "Gagal kirim: " + err.message };
   }
@@ -127,8 +147,6 @@ function hitungStatistik(entries) {
       rataHarian: 0,
       medianHarian: 0,
       sdHarian: 0,
-      minHarian: 0,
-      maxHarian: 0,
       outlierCount: 0,
       kategoriTerbesar: "-",
       nominalTerbesar: 0,
@@ -136,7 +154,6 @@ function hitungStatistik(entries) {
       persenGayaHidup: 0,
       pengeluaranPerHari: {},
       perKategori: {},
-      adaEkstrem: false,
     };
   }
 
@@ -159,8 +176,6 @@ function hitungStatistik(entries) {
   const hariTerisi = harianVals.length;
   const rataHarian = totalPengeluaran / hariTerisi;
   const medianHarian = hitungPercentile(harianVals, 0.5);
-  const minHarian = harianVals[0];
-  const maxHarian = harianVals[hariTerisi - 1];
 
   let sdHarian = 0;
   if (hariTerisi > 1) {
@@ -172,8 +187,7 @@ function hitungStatistik(entries) {
   if (hariTerisi >= 4) {
     const q1 = hitungPercentile(harianVals, 0.25);
     const q3 = hitungPercentile(harianVals, 0.75);
-    const iqr = q3 - q1;
-    const upperFence = q3 + 1.5 * iqr;
+    const upperFence = q3 + 1.5 * (q3 - q1);
     outlierCount = harianVals.filter((v) => v > upperFence).length;
   }
 
@@ -181,7 +195,6 @@ function hitungStatistik(entries) {
   const kategoriTerbesar = sortedKat[0] || "-";
   const nominalTerbesar = perKategori[kategoriTerbesar] || 0;
   const persenPrimer = totalPengeluaran > 0 ? Math.round((totalPrimer / totalPengeluaran) * 100) : 0;
-  const adaEkstrem = validEntries.some((e) => Number(e.nominal) > MAX_NOMINAL);
 
   return {
     hariTerisi,
@@ -190,8 +203,6 @@ function hitungStatistik(entries) {
     rataHarian,
     medianHarian,
     sdHarian,
-    minHarian,
-    maxHarian,
     outlierCount,
     kategoriTerbesar,
     nominalTerbesar,
@@ -199,63 +210,48 @@ function hitungStatistik(entries) {
     persenGayaHidup: 100 - persenPrimer,
     pengeluaranPerHari: perHari,
     perKategori,
-    adaEkstrem,
   };
 }
 
-function buatKesimpulanOtomatis(stat, profil) {
+function buatKesimpulanOtomatis(stat, totalPemasukanAktual, profil) {
   if (stat.hariTerisi === 0) {
     return {
-      kendalaUtama: "Belum dapat disimpulkan (input minimal 1 transaksi harian)",
+      kendalaUtama: "Belum ada transaksi pengeluaran tercatat",
       kategoriTerbesar: "-",
       warna: "slate",
-      keputusan: ["Silakan isi transaksi harian pada tab '2. Pencatatan 30 Hari' terlebih dahulu.", "Sistem akan menggunakan Median, Standar Deviasi, dan deteksi Outlier untuk memberi kesimpulan akurat."],
+      keputusan: ["Catat pengeluaran harianmu agar sistem bisa menghitung statistik dan memberi rekomendasi.", "Jangan lupa catat uang masuk di tab '2. Pemasukan' agar saldo terhitung akurat."],
     };
   }
 
-  if (stat.adaEkstrem) {
-    return {
-      kendalaUtama: "Terdeteksi data tidak wajar / outlier ekstrem (> Rp 10 juta)",
-      kategoriTerbesar: `${stat.kategoriTerbesar} (Rp ${Math.round(stat.nominalTerbesar).toLocaleString("id-ID")})`,
-      warna: "rose",
-      keputusan: [
-        "Terdapat transaksi dengan nominal ekstrem yang merusak perhitungan rata-rata (mean) dan grafik.",
-        "Silakan kembali ke tab '2. Pencatatan 30 Hari' dan klik tombol 'Hapus' pada transaksi salah ketik tersebut agar analisis kembali akurat.",
-      ],
-    };
-  }
+  const patokanPemasukan = totalPemasukanAktual > 0 ? totalPemasukanAktual : MAP_BATAS_PEMASUKAN[profil.pemasukan] || 1500000;
+  const batasHarianIdeal = Math.round(patokanPemasukan / 30);
+  const rasioTerpakai = Math.round((stat.totalPengeluaran / patokanPemasukan) * 100);
 
-  const batasBulanan = MAP_BATAS_PEMASUKAN[profil.pemasukan] || 1500000;
-  const batasHarianIdeal = Math.round(batasBulanan / 30);
-  const rasioTerpakai = Math.round((stat.totalPengeluaran / batasBulanan) * 100);
-
-  let kendalaUtama = "Pengelolaan sehat — pengeluaran masih di bawah batas aman";
+  let kendalaUtama = "Pengelolaan sehat — pengeluaran terkendali";
   let warna = "emerald";
   const keputusan = [];
 
-  if (stat.persenGayaHidup >= 40) {
+  if (totalPemasukanAktual > 0 && stat.totalPengeluaran > totalPemasukanAktual) {
+    kendalaUtama = "Defisit — pengeluaran melebihi total pemasukan tercatat";
+    warna = "rose";
+    keputusan.push(`Total pengeluaran (Rp ${Math.round(stat.totalPengeluaran).toLocaleString("id-ID")}) sudah melampaui pemasukan (Rp ${Math.round(totalPemasukanAktual).toLocaleString("id-ID")}).`);
+    keputusan.push(`Segera tahan pengeluaran pada kategori "${stat.kategoriTerbesar}".`);
+  } else if (stat.persenGayaHidup >= 40) {
     kendalaUtama = "Sulit menahan pengeluaran tidak terencana / gaya hidup";
     warna = "rose";
     keputusan.push(`Porsi sekunder/gaya hidup mencapai ${stat.persenGayaHidup}% (batas sehat ≤ 30%).`);
-    keputusan.push(`Evaluasi kategori "${stat.kategoriTerbesar}" dan terapkan batas harian berbasis Median: Rp ${Math.round(batasHarianIdeal).toLocaleString("id-ID")}/hari.`);
+    keputusan.push(`Evaluasi kategori "${stat.kategoriTerbesar}" dan batasi harian di sekitar Rp ${batasHarianIdeal.toLocaleString("id-ID")}/hari.`);
   } else if (rasioTerpakai >= 85 && stat.hariTerisi <= 25) {
-    kendalaUtama = "Laju pengeluaran terlalu cepat dibanding pemasukan bulanan";
+    kendalaUtama = "Laju pengeluaran terlalu cepat dibanding pemasukan";
     warna = "amber";
-    keputusan.push(`Pengeluaran sudah menyerap ${rasioTerpakai}% dari estimasi pemasukan bulanan (${profil.pemasukan}).`);
-    keputusan.push(`Sisa anggaran ideal sekitar Rp ${Math.max(0, Math.round(batasBulanan - stat.totalPengeluaran)).toLocaleString("id-ID")} untuk sisa bulan.`);
+    keputusan.push(`Pengeluaran sudah menyerap ${rasioTerpakai}% dari ${totalPemasukanAktual > 0 ? "total pemasukan aktual" : "estimasi bulanan"}.`);
   } else if (stat.outlierCount > 0) {
-    kendalaUtama = "Pengeluaran harian fluktuatif (terdapat lonjakan ekstrem)";
+    kendalaUtama = "Pengeluaran harian fluktuatif (ada lonjakan ekstrem)";
     warna = "amber";
-    keputusan.push(`Terdeteksi ${stat.outlierCount} hari dengan pengeluaran jauh di atas kebiasaan normal (outlier IQR).`);
-    keputusan.push(`Gunakan patokan Median (Rp ${Math.round(stat.medianHarian).toLocaleString("id-ID")}/hari) alih-alih Mean untuk menentukan batas harian.`);
-  } else if (stat.hariTerisi < 7) {
-    kendalaUtama = "Data masih sedikit (< 7 hari) — lanjutkan pencatatan";
-    warna = "slate";
-    keputusan.push(`Baru ${stat.hariTerisi} hari tercatat (${stat.totalTransaksi} transaksi). Teruskan hingga 30 hari agar pola bulanan akurat.`);
-    keputusan.push(`Batas harian ideal berdasarkan pemasukan (${profil.pemasukan}) adalah Rp ${batasHarianIdeal.toLocaleString("id-ID")}/hari.`);
+    keputusan.push(`Terdeteksi ${stat.outlierCount} hari outlier. Gunakan Median (Rp ${Math.round(stat.medianHarian).toLocaleString("id-ID")}/hari) sebagai acuan.`);
   } else {
-    keputusan.push(`Proporsi kebutuhan primer sangat baik (${stat.persenPrimer}%).`);
-    keputusan.push(`Median harianmu Rp ${Math.round(stat.medianHarian).toLocaleString("id-ID")}/hari (di bawah batas ideal Rp ${batasHarianIdeal.toLocaleString("id-ID")}/hari).`);
+    keputusan.push(`Proporsi kebutuhan primer baik (${stat.persenPrimer}%).`);
+    keputusan.push(`Median harianmu Rp ${Math.round(stat.medianHarian).toLocaleString("id-ID")}/hari (batas ideal Rp ${batasHarianIdeal.toLocaleString("id-ID")}/hari).`);
   }
 
   return {
@@ -306,16 +302,19 @@ function renderUserCharts(stat) {
   }
 }
 
-function switchUserTab(tab, session) {
+function switchUserTab(tab) {
   userActiveTab = tab;
-  renderUserDashboard(session || getSession());
+  renderUserDashboard(getSession());
 }
 
 function renderUserDashboard(session) {
   const profil = getUserProfil(session.id);
-  const entries = getUserDailyEntries(session.id);
-  const stat = hitungStatistik(entries);
-  const kesimpulan = buatKesimpulanOtomatis(stat, profil);
+  const expEntries = getUserDailyEntries(session.id);
+  const incEntries = getUserIncomeEntries(session.id);
+  const totalPemasukan = incEntries.reduce((s, e) => s + Number(e.nominal || 0), 0);
+  const stat = hitungStatistik(expEntries);
+  const saldo = totalPemasukan - stat.totalPengeluaran;
+  const kesimpulan = buatKesimpulanOtomatis(stat, totalPemasukan, profil);
   const today = getNowDate();
   const nowTime = getNowTime();
 
@@ -340,37 +339,131 @@ function renderUserDashboard(session) {
         <p class="text-xs text-slate-500 mb-4">Terakhir diperbarui: ${profil.updatedAt}</p>
         <div id="profilMsg" class="hidden mb-4 p-3 rounded-xl text-xs font-medium"></div>
         <form id="userProfilForm" class="space-y-4">
-          <div>
-            <label class="text-xs font-semibold block mb-1">Kondisi Tempat Tinggal</label>
-            <select id="pTempat" class="w-full p-2.5 text-sm border rounded-lg">
-              ${OPSI_TEMPAT.map((o) => `<option value="${o}" ${profil.tempatTinggal === o ? "selected" : ""}>${o}</option>`).join("")}
-            </select>
-          </div>
-          <div>
-            <label class="text-xs font-semibold block mb-1">Sumber Dana Utama</label>
-            <select id="pSumber" class="w-full p-2.5 text-sm border rounded-lg">
-              ${OPSI_SUMBER_DANA.map((o) => `<option value="${o}" ${profil.sumberDana === o ? "selected" : ""}>${o}</option>`).join("")}
-            </select>
-          </div>
-          <div>
-            <label class="text-xs font-semibold block mb-1">Apakah Anda kuliah sambil bekerja? Jika ya, pekerjaan apa?</label>
-            <input id="pKerja" type="text" required value="${profil.pekerjaan}" placeholder="Contoh: Tidak Bekerja / Freelance / Part-time" class="w-full p-2.5 text-sm border rounded-lg" />
-          </div>
-          <div>
-            <label class="text-xs font-semibold block mb-1">Berapakah Pemasukan yang Anda dapatkan setiap bulannya?</label>
-            <select id="pPemasukan" class="w-full p-2.5 text-sm border rounded-lg">
-              ${OPSI_PEMASUKAN.map((o) => `<option value="${o}" ${profil.pemasukan === o ? "selected" : ""}>${o}</option>`).join("")}
-            </select>
-          </div>
-          <button type="submit" id="btnSaveProfil" class="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-semibold text-sm">
-            Simpan & Update Profil ke Spreadsheet
-          </button>
+          <div><label class="text-xs font-semibold block mb-1">Kondisi Tempat Tinggal</label><select id="pTempat" class="w-full p-2.5 text-sm border rounded-lg">${OPSI_TEMPAT.map((o) => `<option value="${o}" ${profil.tempatTinggal === o ? "selected" : ""}>${o}</option>`).join("")}</select></div>
+          <div><label class="text-xs font-semibold block mb-1">Sumber Dana Utama</label><select id="pSumber" class="w-full p-2.5 text-sm border rounded-lg">${OPSI_SUMBER_DANA.map((o) => `<option value="${o}" ${profil.sumberDana === o ? "selected" : ""}>${o}</option>`).join("")}</select></div>
+          <div><label class="text-xs font-semibold block mb-1">Apakah Anda kuliah sambil bekerja? Jika ya, pekerjaan apa?</label><input id="pKerja" type="text" required value="${profil.pekerjaan}" class="w-full p-2.5 text-sm border rounded-lg" /></div>
+          <div><label class="text-xs font-semibold block mb-1">Estimasi Pemasukan Bulanan</label><select id="pPemasukan" class="w-full p-2.5 text-sm border rounded-lg">${OPSI_PEMASUKAN.map((o) => `<option value="${o}" ${profil.pemasukan === o ? "selected" : ""}>${o}</option>`).join("")}</select></div>
+          <button type="submit" id="btnSaveProfil" class="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-semibold text-sm">Simpan & Update Profil ke Spreadsheet</button>
         </form>
       </div>
     `;
-  } else if (userActiveTab === "kesimpulan") {
+  } else if (userActiveTab === "pemasukan") {
+    const incRows = incEntries.length
+      ? [...incEntries]
+          .reverse()
+          .map(
+            (e) => `
+        <tr class="border-t border-slate-100 hover:bg-slate-50">
+          <td class="py-2.5 px-3 font-medium whitespace-nowrap">${e.tanggal} <span class="text-xs text-slate-500 font-normal">${e.jam || "00:00"}</span></td>
+          <td class="py-2.5 px-3">${e.sumber}</td>
+          <td class="py-2.5 px-3 text-xs">${e.metode}</td>
+          <td class="py-2.5 px-3 font-semibold text-emerald-700">+ Rp ${Number(e.nominal).toLocaleString("id-ID")}</td>
+          <td class="py-2.5 px-3 text-xs text-slate-500">${e.catatan || "-"}</td>
+          <td class="py-2.5 px-3 text-right"><button onclick="deleteUserIncomeEntry('${e.timestamp}', '${session.id}')" class="text-xs text-rose-600 hover:underline font-medium">Hapus</button></td>
+        </tr>`,
+          )
+          .join("")
+      : `<tr><td colspan="6" class="py-6 text-center text-slate-400">Belum ada pemasukan tercatat.</td></tr>`;
+
+    bodyHtml = `
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+        <div class="bg-white p-5 rounded-2xl border border-slate-200"><p class="text-xs text-slate-500 uppercase">Total Pemasukan</p><p class="text-2xl font-bold text-emerald-700 mt-1">Rp ${Math.round(totalPemasukan).toLocaleString("id-ID")}</p></div>
+        <div class="bg-white p-5 rounded-2xl border border-slate-200"><p class="text-xs text-slate-500 uppercase">Total Pengeluaran</p><p class="text-2xl font-bold text-rose-600 mt-1">Rp ${Math.round(stat.totalPengeluaran).toLocaleString("id-ID")}</p></div>
+        <div class="bg-white p-5 rounded-2xl border border-slate-200"><p class="text-xs text-slate-500 uppercase">Sisa Saldo Saat Ini</p><p class="text-2xl font-bold ${saldo < 0 ? "text-rose-600" : "text-teal-700"} mt-1">Rp ${Math.round(saldo).toLocaleString("id-ID")}</p></div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div class="lg:col-span-5 bg-white p-6 rounded-2xl border border-slate-200">
+          <h2 class="text-lg font-bold mb-1">Input Pemasukan (Uang Masuk)</h2>
+          <p class="text-xs text-slate-500 mb-3">Catat setiap kali dikasih uang saku atau dapat penghasilan.</p>
+          <div id="incomeFormMsg" class="hidden mb-3 p-3 rounded-xl text-xs font-medium"></div>
+          <form id="userIncomeForm" class="space-y-3">
+            <div class="grid grid-cols-2 gap-3">
+              <div><label class="text-xs font-semibold">Tanggal</label><input id="iTanggal" type="date" value="${today}" required class="w-full p-2 text-sm border rounded-lg" /></div>
+              <div><label class="text-xs font-semibold">Waktu</label><input id="iJam" type="time" value="${nowTime}" required class="w-full p-2 text-sm border rounded-lg" /></div>
+            </div>
+            <div><label class="text-xs font-semibold">Nominal (Rp)</label><input id="iNominal" type="text" inputmode="numeric" required placeholder="500.000" oninput="formatInputRupiah(this)" class="w-full p-2 text-sm border rounded-lg" /></div>
+            <div><label class="text-xs font-semibold">Sumber Pemasukan</label><select id="iSumber" class="w-full p-2 text-sm border rounded-lg">${SUMBER_PEMASUKAN.map((s) => `<option value="${s}">${s}</option>`).join("")}</select></div>
+            <div><label class="text-xs font-semibold">Diterima Melalui</label><select id="iMetode" class="w-full p-2 text-sm border rounded-lg">${METODE_BAYAR.map((m) => `<option value="${m}">${m}</option>`).join("")}</select></div>
+            <div><label class="text-xs font-semibold">Catatan (Opsional)</label><input id="iCatatan" type="text" placeholder="Contoh: Transfer bulanan ortu" class="w-full p-2 text-sm border rounded-lg" /></div>
+            <button type="submit" id="btnSubmitIncome" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm">Simpan Pemasukan ke Spreadsheet</button>
+          </form>
+        </div>
+
+        <div class="lg:col-span-7 bg-white p-6 rounded-2xl border border-slate-200 overflow-x-auto">
+          <h2 class="text-lg font-bold mb-3">Riwayat Pemasukan</h2>
+          <table class="w-full text-sm text-left">
+            <thead class="bg-slate-50 text-xs uppercase text-slate-600">
+              <tr><th class="py-2 px-3">Waktu</th><th class="py-2 px-3">Sumber</th><th class="py-2 px-3">Metode</th><th class="py-2 px-3">Nominal</th><th class="py-2 px-3">Catatan</th><th class="py-2 px-3 text-right">Aksi</th></tr>
+            </thead>
+            <tbody>${incRows}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  } else {
+    const expRows = expEntries.length
+      ? [...expEntries]
+          .reverse()
+          .map(
+            (e) => `
+        <tr class="border-t border-slate-100 hover:bg-slate-50">
+          <td class="py-2.5 px-3 font-medium whitespace-nowrap">${e.tanggal} <span class="text-xs text-slate-500 font-normal">${e.jam || "00:00"}</span></td>
+          <td class="py-2.5 px-3">${e.kategori}</td>
+          <td class="py-2.5 px-3 text-xs">${e.jenis}</td>
+          <td class="py-2.5 px-3 text-xs">${e.metode}</td>
+          <td class="py-2.5 px-3 font-semibold text-teal-700">Rp ${Number(e.nominal).toLocaleString("id-ID")}</td>
+          <td class="py-2.5 px-3 text-xs text-slate-500">${e.catatan || "-"}</td>
+          <td class="py-2.5 px-3 text-right"><button onclick="deleteUserDailyEntry('${e.timestamp}', '${session.id}')" class="text-xs text-rose-600 hover:underline font-medium">Hapus</button></td>
+        </tr>`,
+          )
+          .join("")
+      : `<tr><td colspan="7" class="py-6 text-center text-slate-400">Belum ada transaksi harian.</td></tr>`;
+
     bodyHtml = `
       <div class="space-y-6">
+        <!-- Ringkasan Saldo & Statistik -->
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+          <div class="bg-white p-4 rounded-2xl border border-slate-200"><p class="text-[11px] text-slate-500 uppercase">Sisa Saldo</p><p class="text-xl font-bold ${saldo < 0 ? "text-rose-600" : "text-emerald-700"} mt-1">Rp ${Math.round(saldo).toLocaleString("id-ID")}</p></div>
+          <div class="bg-white p-4 rounded-2xl border border-slate-200"><p class="text-[11px] text-slate-500 uppercase">Total Pengeluaran</p><p class="text-xl font-bold text-teal-700 mt-1">Rp ${Math.round(stat.totalPengeluaran).toLocaleString("id-ID")}</p></div>
+          <div class="bg-white p-4 rounded-2xl border border-slate-200"><p class="text-[11px] text-slate-500 uppercase">Median Harian</p><p class="text-xl font-bold mt-1">Rp ${Math.round(stat.medianHarian).toLocaleString("id-ID")}</p></div>
+          <div class="bg-white p-4 rounded-2xl border border-slate-200"><p class="text-[11px] text-slate-500 uppercase">Progres 30 Hari</p><p class="text-xl font-bold mt-1">${stat.hariTerisi} / 30 Hari</p></div>
+        </div>
+
+        <!-- Form Input & Tabel Riwayat Pengeluaran -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div class="lg:col-span-5 bg-white p-6 rounded-2xl border border-slate-200">
+            <h2 class="text-lg font-bold mb-1">Input Pengeluaran Harian</h2>
+            <p class="text-xs text-slate-500 mb-3">Bisa input berkali-kali dalam 1 hari.</p>
+            <div id="userFormMsg" class="hidden mb-3 p-3 rounded-xl text-xs font-medium"></div>
+            <form id="userExpenseForm" class="space-y-3">
+              <div class="grid grid-cols-2 gap-3">
+                <div><label class="text-xs font-semibold">Tanggal</label><input id="uTanggal" type="date" value="${today}" required class="w-full p-2 text-sm border rounded-lg" /></div>
+                <div><label class="text-xs font-semibold">Waktu</label><input id="uJam" type="time" value="${nowTime}" required class="w-full p-2 text-sm border rounded-lg" /></div>
+              </div>
+              <div><label class="text-xs font-semibold">Nominal (Rp)</label><input id="uNominal" type="text" inputmode="numeric" required placeholder="25.000" oninput="formatInputRupiah(this)" class="w-full p-2 text-sm border rounded-lg" /></div>
+              <div><label class="text-xs font-semibold">Kategori Pengeluaran</label><select id="uKategori" class="w-full p-2 text-sm border rounded-lg">${KATEGORI_HARIAN.map((k) => `<option value="${k}">${k}</option>`).join("")}</select></div>
+              <div class="grid grid-cols-2 gap-3">
+                <div><label class="text-xs font-semibold">Jenis Kebutuhan</label><select id="uJenis" class="w-full p-2 text-sm border rounded-lg">${JENIS_KEBUTUHAN.map((j) => `<option value="${j}">${j}</option>`).join("")}</select></div>
+                <div><label class="text-xs font-semibold">Metode Bayar</label><select id="uMetode" class="w-full p-2 text-sm border rounded-lg">${METODE_BAYAR.map((m) => `<option value="${m}">${m}</option>`).join("")}</select></div>
+              </div>
+              <div><label class="text-xs font-semibold">Catatan (Opsional)</label><input id="uCatatan" type="text" placeholder="Contoh: Makan siang di kantin" class="w-full p-2 text-sm border rounded-lg" /></div>
+              <button type="submit" id="btnSubmitUser" class="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-semibold text-sm">Simpan Pengeluaran ke Spreadsheet</button>
+            </form>
+          </div>
+
+          <div class="lg:col-span-7 bg-white p-6 rounded-2xl border border-slate-200 overflow-x-auto">
+            <h2 class="text-lg font-bold mb-3">Riwayat Transaksi Harian (30 Hari)</h2>
+            <table class="w-full text-sm text-left">
+              <thead class="bg-slate-50 text-xs uppercase text-slate-600">
+                <tr><th class="py-2 px-3">Waktu</th><th class="py-2 px-3">Kategori</th><th class="py-2 px-3">Jenis</th><th class="py-2 px-3">Metode</th><th class="py-2 px-3">Nominal</th><th class="py-2 px-3">Catatan</th><th class="py-2 px-3 text-right">Aksi</th></tr>
+              </thead>
+              <tbody>${expRows}</tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Kesimpulan, Statistik & Grafik -->
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div class="bg-white p-6 rounded-2xl border border-slate-200">
             <p class="text-xs font-semibold text-slate-500 uppercase mb-1">Kendala Utama (Berbasis Statistik)</p>
@@ -382,104 +475,19 @@ function renderUserDashboard(session) {
           </div>
         </div>
 
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <div class="bg-white p-4 rounded-xl border border-slate-200"><p class="text-[11px] text-slate-500 uppercase">Median Harian</p><p class="text-lg font-bold mt-1">Rp ${Math.round(stat.medianHarian).toLocaleString("id-ID")}</p></div>
-          <div class="bg-white p-4 rounded-xl border border-slate-200"><p class="text-[11px] text-slate-500 uppercase">Mean (Rata-rata)</p><p class="text-lg font-bold mt-1">Rp ${Math.round(stat.rataHarian).toLocaleString("id-ID")}</p></div>
-          <div class="bg-white p-4 rounded-xl border border-slate-200"><p class="text-[11px] text-slate-500 uppercase">Standar Deviasi</p><p class="text-lg font-bold mt-1">Rp ${Math.round(stat.sdHarian).toLocaleString("id-ID")}</p></div>
-          <div class="bg-white p-4 rounded-xl border border-slate-200"><p class="text-[11px] text-slate-500 uppercase">Outlier (IQR)</p><p class="text-lg font-bold mt-1">${stat.outlierCount} Hari</p></div>
-        </div>
-
         <div class="bg-white p-6 rounded-2xl border border-slate-200">
           <h2 class="text-lg font-bold mb-2">Keputusan & Rekomendasi Pengelolaan</h2>
-          <ul class="list-disc pl-5 text-sm text-slate-700 space-y-1.5">
-            ${kesimpulan.keputusan.map((s) => `<li>${s}</li>`).join("")}
-          </ul>
+          <ul class="list-disc pl-5 text-sm text-slate-700 space-y-1.5">${kesimpulan.keputusan.map((s) => `<li>${s}</li>`).join("")}</ul>
+          <div class="grid grid-cols-3 gap-4 mt-4 pt-4 border-t border-slate-100 text-xs text-slate-600">
+            <div>Mean (Rata-rata): <b>Rp ${Math.round(stat.rataHarian).toLocaleString("id-ID")}</b></div>
+            <div>Standar Deviasi: <b>Rp ${Math.round(stat.sdHarian).toLocaleString("id-ID")}</b></div>
+            <div>Outlier (IQR): <b>${stat.outlierCount} Hari</b></div>
+          </div>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div class="bg-white p-4 rounded-2xl border border-slate-200">
-            <h3 class="text-sm font-bold mb-2">Tren Pengeluaran Harian</h3>
-            <div class="h-56"><canvas id="userDailyChart"></canvas></div>
-          </div>
-          <div class="bg-white p-4 rounded-2xl border border-slate-200">
-            <h3 class="text-sm font-bold mb-2">Proporsi per Kategori</h3>
-            <div class="h-56"><canvas id="userCatChart"></canvas></div>
-          </div>
-        </div>
-      </div>
-    `;
-  } else {
-    const rowsHtml = entries.length
-      ? [...entries]
-          .reverse()
-          .map(
-            (e) => `
-        <tr class="border-t border-slate-100 hover:bg-slate-50">
-          <td class="py-2.5 px-3 font-medium whitespace-nowrap">${e.tanggal} <span class="text-xs text-slate-500 font-normal">${e.jam || "00:00"}</span></td>
-          <td class="py-2.5 px-3">${e.kategori}</td>
-          <td class="py-2.5 px-3 text-xs">${e.jenis}</td>
-          <td class="py-2.5 px-3 text-xs">${e.metode}</td>
-          <td class="py-2.5 px-3 font-semibold ${Number(e.nominal) > MAX_NOMINAL ? "text-rose-600" : "text-teal-700"}">Rp ${Number(e.nominal).toLocaleString("id-ID")}</td>
-          <td class="py-2.5 px-3 text-xs text-slate-500">${e.catatan || "-"}</td>
-          <td class="py-2.5 px-3 text-right">
-            <button onclick="deleteUserDailyEntry('${e.timestamp}', '${session.id}')" class="text-xs text-rose-600 hover:underline font-medium">Hapus</button>
-          </td>
-        </tr>`,
-          )
-          .join("")
-      : `<tr><td colspan="7" class="py-6 text-center text-slate-400">Belum ada transaksi harian. Mulai isi di formulir.</td></tr>`;
-
-    bodyHtml = `
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-        <div class="bg-white p-5 rounded-2xl border border-slate-200">
-          <p class="text-xs text-slate-500 uppercase">Progres Pencatatan</p>
-          <p class="text-2xl font-bold mt-1">${stat.hariTerisi} / 30 Hari</p>
-          <p class="text-[11px] text-slate-400">${stat.totalTransaksi} total transaksi</p>
-        </div>
-        <div class="bg-white p-5 rounded-2xl border border-slate-200">
-          <p class="text-xs text-slate-500 uppercase">Total Pengeluaran</p>
-          <p class="text-2xl font-bold text-teal-700 mt-1">Rp ${Math.round(stat.totalPengeluaran).toLocaleString("id-ID")}</p>
-        </div>
-        <div class="bg-white p-5 rounded-2xl border border-slate-200">
-          <p class="text-xs text-slate-500 uppercase">Median Harian</p>
-          <p class="text-2xl font-bold mt-1">Rp ${Math.round(stat.medianHarian).toLocaleString("id-ID")}</p>
-        </div>
-      </div>
-
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div class="lg:col-span-5 bg-white p-6 rounded-2xl border border-slate-200">
-          <h2 class="text-lg font-bold mb-1">Input Pengeluaran Harian</h2>
-          <p class="text-xs text-slate-500 mb-3">Batas validasi: Rp 500 – Rp 10.000.000 per transaksi.</p>
-          <div id="userFormMsg" class="hidden mb-3 p-3 rounded-xl text-xs font-medium"></div>
-          <form id="userExpenseForm" class="space-y-3">
-            <div class="grid grid-cols-2 gap-3">
-              <div><label class="text-xs font-semibold">Tanggal</label><input id="uTanggal" type="date" value="${today}" required class="w-full p-2 text-sm border rounded-lg" /></div>
-              <div><label class="text-xs font-semibold">Waktu</label><input id="uJam" type="time" value="${nowTime}" required class="w-full p-2 text-sm border rounded-lg" /></div>
-            </div>
-            <div>
-              <label class="text-xs font-semibold">Nominal (Rp)</label>
-              <input id="uNominal" type="text" inputmode="numeric" required placeholder="25.000"
-                oninput="formatInputRupiah(this)"
-                class="w-full p-2 text-sm border rounded-lg" />
-            </div>
-            <div><label class="text-xs font-semibold">Kategori Pengeluaran</label><select id="uKategori" class="w-full p-2 text-sm border rounded-lg">${KATEGORI_HARIAN.map((k) => `<option value="${k}">${k}</option>`).join("")}</select></div>
-            <div class="grid grid-cols-2 gap-3">
-              <div><label class="text-xs font-semibold">Jenis Kebutuhan</label><select id="uJenis" class="w-full p-2 text-sm border rounded-lg">${JENIS_KEBUTUHAN.map((j) => `<option value="${j}">${j}</option>`).join("")}</select></div>
-              <div><label class="text-xs font-semibold">Metode Bayar</label><select id="uMetode" class="w-full p-2 text-sm border rounded-lg">${METODE_BAYAR.map((m) => `<option value="${m}">${m}</option>`).join("")}</select></div>
-            </div>
-            <div><label class="text-xs font-semibold">Catatan (Opsional)</label><input id="uCatatan" type="text" placeholder="Contoh: Makan siang di kantin" class="w-full p-2 text-sm border rounded-lg" /></div>
-            <button type="submit" id="btnSubmitUser" class="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-semibold text-sm">Simpan Transaksi ke Spreadsheet</button>
-          </form>
-        </div>
-
-        <div class="lg:col-span-7 bg-white p-6 rounded-2xl border border-slate-200 overflow-x-auto">
-          <h2 class="text-lg font-bold mb-3">Riwayat Transaksi Harian (30 Hari)</h2>
-          <table class="w-full text-sm text-left">
-            <thead class="bg-slate-50 text-xs uppercase text-slate-600">
-              <tr><th class="py-2 px-3">Waktu</th><th class="py-2 px-3">Kategori</th><th class="py-2 px-3">Jenis</th><th class="py-2 px-3">Metode</th><th class="py-2 px-3">Nominal</th><th class="py-2 px-3">Catatan</th><th class="py-2 px-3 text-right">Aksi</th></tr>
-            </thead>
-            <tbody>${rowsHtml}</tbody>
-          </table>
+          <div class="bg-white p-4 rounded-2xl border border-slate-200"><h3 class="text-sm font-bold mb-2">Tren Pengeluaran Harian</h3><div class="h-56"><canvas id="userDailyChart"></canvas></div></div>
+          <div class="bg-white p-4 rounded-2xl border border-slate-200"><h3 class="text-sm font-bold mb-2">Proporsi per Kategori</h3><div class="h-56"><canvas id="userCatChart"></canvas></div></div>
         </div>
       </div>
     `;
@@ -496,12 +504,11 @@ function renderUserDashboard(session) {
           <button onclick="logout()" class="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-sm font-medium">Logout</button>
         </div>
       </header>
-
       <main class="max-w-7xl mx-auto px-6 py-6 space-y-6">
         <div class="flex flex-wrap gap-2">
           ${tabBtn("profil", "1. Profil & Kondisi Awal")}
-          ${tabBtn("harian", "2. Pencatatan 30 Hari")}
-          ${tabBtn("kesimpulan", "3. Kesimpulan & Keputusan")}
+          ${tabBtn("pemasukan", "2. Pemasukan")}
+          ${tabBtn("pengeluaran", "3. Pengeluaran & Kesimpulan")}
         </div>
         ${bodyHtml}
       </main>
@@ -509,7 +516,7 @@ function renderUserDashboard(session) {
   `;
 
   setTimeout(() => {
-    if (userActiveTab === "kesimpulan") renderUserCharts(stat);
+    if (userActiveTab === "pengeluaran") renderUserCharts(stat);
 
     const pForm = document.getElementById("userProfilForm");
     if (pForm) {
@@ -544,17 +551,60 @@ function renderUserDashboard(session) {
       });
     }
 
+    const iForm = document.getElementById("userIncomeForm");
+    if (iForm) {
+      iForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const nom = Number(document.getElementById("iNominal").value.replace(/\D/g, ""));
+        if (!Number.isFinite(nom) || nom < MIN_NOMINAL || nom > MAX_NOMINAL) {
+          const box = document.getElementById("incomeFormMsg");
+          if (box) {
+            box.className = "mb-3 p-3 rounded-xl text-xs font-medium bg-rose-50 text-rose-800 border border-rose-200";
+            box.textContent = `Nominal tidak valid!`;
+            box.classList.remove("hidden");
+          }
+          return;
+        }
+        const btn = document.getElementById("btnSubmitIncome");
+        btn.disabled = true;
+        btn.textContent = "Mengirim...";
+        const entry = {
+          type: "PEMASUKAN",
+          timestamp: new Date().toISOString(),
+          userId: session.id,
+          nama: session.nama,
+          tab: session.tab || session.id,
+          tanggal: document.getElementById("iTanggal").value,
+          jam: document.getElementById("iJam").value,
+          sumber: document.getElementById("iSumber").value,
+          metode: document.getElementById("iMetode").value,
+          nominal: nom,
+          catatan: document.getElementById("iCatatan").value.trim(),
+        };
+        saveUserIncomeLocal(entry);
+        const res = await kirimKeSpreadsheet(entry);
+        renderUserDashboard(session);
+        setTimeout(() => {
+          const box = document.getElementById("incomeFormMsg");
+          if (box) {
+            box.className = "mb-3 p-3 rounded-xl text-xs font-medium bg-emerald-50 text-emerald-800 border border-emerald-200";
+            box.textContent = `Pemasukan Rp ${nom.toLocaleString("id-ID")} tersimpan! (${res.message})`;
+            box.classList.remove("hidden");
+          }
+        }, 50);
+      });
+    }
+
     const eForm = document.getElementById("userExpenseForm");
     if (eForm) {
       eForm.addEventListener("submit", async (e) => {
         e.preventDefault();
-        const rawNom = document.getElementById("uNominal").value.replace(/\D/g, "");
-        const nom = Number(rawNom);
+        const nom = Number(document.getElementById("uNominal").value.replace(/\D/g, ""));
         if (!Number.isFinite(nom) || nom < MIN_NOMINAL || nom > MAX_NOMINAL) {
           const box = document.getElementById("userFormMsg");
           if (box) {
             box.className = "mb-3 p-3 rounded-xl text-xs font-medium bg-rose-50 text-rose-800 border border-rose-200";
-            box.textContent = `Nominal tidak valid! Harus antara Rp ${MIN_NOMINAL.toLocaleString("id-ID")} s.d. Rp ${MAX_NOMINAL.toLocaleString("id-ID")}.`;
+            box.textContent = `Nominal tidak valid!`;
             box.classList.remove("hidden");
           }
           return;
@@ -562,17 +612,14 @@ function renderUserDashboard(session) {
         const btn = document.getElementById("btnSubmitUser");
         btn.disabled = true;
         btn.textContent = "Mengirim...";
-        const tgl = document.getElementById("uTanggal").value;
-        const jam = document.getElementById("uJam").value;
         const entry = {
           type: "TRANSAKSI_HARIAN",
           timestamp: new Date().toISOString(),
           userId: session.id,
           nama: session.nama,
           tab: session.tab || session.id,
-          tanggal: tgl,
-          jam: jam,
-          waktuLengkap: `${tgl} ${jam}`,
+          tanggal: document.getElementById("uTanggal").value,
+          jam: document.getElementById("uJam").value,
           kategori: document.getElementById("uKategori").value,
           jenis: document.getElementById("uJenis").value,
           metode: document.getElementById("uMetode").value,
@@ -586,7 +633,7 @@ function renderUserDashboard(session) {
           const box = document.getElementById("userFormMsg");
           if (box) {
             box.className = "mb-3 p-3 rounded-xl text-xs font-medium bg-emerald-50 text-emerald-800 border border-emerald-200";
-            box.textContent = `Transaksi (${tgl} ${jam}) Rp ${nom.toLocaleString("id-ID")} tersimpan! (${res.message})`;
+            box.textContent = `Pengeluaran Rp ${nom.toLocaleString("id-ID")} tersimpan! (${res.message})`;
             box.classList.remove("hidden");
           }
         }, 50);
