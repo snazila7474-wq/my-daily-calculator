@@ -1,5 +1,5 @@
 // user.js — Entitas User (My Daily Calculated)
-// 3 Tab Terpisah: 1) Profil & Kondisi (Updateable) | 2) Pencatatan 30 Hari (Multi-input/hari + Jam:Menit) | 3) Kesimpulan & Keputusan Otomatis
+// 3 Tab Terpisah: 1) Profil & Kondisi (Updateable) | 2) Pencatatan 30 Hari (Multi-input/hari + Waktu) | 3) Kesimpulan & Keputusan Otomatis
 
 const GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbzPeYz3aTn_inTlpNcT9RlVp3rNQEEUvimX8fTOCGvfu80GXc21_B1KJFcBNIeth2WK/exec";
 
@@ -365,12 +365,12 @@ function renderUserDashboard(session) {
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div class="lg:col-span-5 bg-white p-6 rounded-2xl border border-slate-200">
           <h2 class="text-lg font-bold mb-1">Input Pengeluaran Harian</h2>
-          <p class="text-xs text-slate-500 mb-3">Bisa input berkali-kali dalam 1 hari sesuai jam & menit transaksi.</p>
+          <p class="text-xs text-slate-500 mb-3">Bisa input berkali-kali dalam 1 hari sesuai waktu transaksi.</p>
           <div id="userFormMsg" class="hidden mb-3 p-3 rounded-xl text-xs font-medium"></div>
           <form id="userExpenseForm" class="space-y-3">
             <div class="grid grid-cols-2 gap-3">
               <div><label class="text-xs font-semibold">Tanggal</label><input id="uTanggal" type="date" value="${today}" required class="w-full p-2 text-sm border rounded-lg" /></div>
-              <div><label class="text-xs font-semibold">Jam & Menit</label><input id="uJam" type="time" value="${nowTime}" required class="w-full p-2 text-sm border rounded-lg" /></div>
+              <div><label class="text-xs font-semibold">Waktu</label><input id="uJam" type="time" value="${nowTime}" required class="w-full p-2 text-sm border rounded-lg" /></div>
             </div>
             <div><label class="text-xs font-semibold">Nominal (Rp)</label><input id="uNominal" type="number" min="1" required placeholder="25000" class="w-full p-2 text-sm border rounded-lg" /></div>
             <div><label class="text-xs font-semibold">Kategori Pengeluaran</label><select id="uKategori" class="w-full p-2 text-sm border rounded-lg">${KATEGORI_HARIAN.map((k) => `<option value="${k}">${k}</option>`).join("")}</select></div>
@@ -387,7 +387,7 @@ function renderUserDashboard(session) {
           <h2 class="text-lg font-bold mb-3">Riwayat Transaksi Harian (30 Hari)</h2>
           <table class="w-full text-sm text-left">
             <thead class="bg-slate-50 text-xs uppercase text-slate-600">
-              <tr><th class="py-2 px-3">Tanggal & Jam</th><th class="py-2 px-3">Kategori</th><th class="py-2 px-3">Jenis</th><th class="py-2 px-3">Metode</th><th class="py-2 px-3">Nominal</th><th class="py-2 px-3">Catatan</th></tr>
+              <tr><th class="py-2 px-3">Waktu</th><th class="py-2 px-3">Kategori</th><th class="py-2 px-3">Jenis</th><th class="py-2 px-3">Metode</th><th class="py-2 px-3">Nominal</th><th class="py-2 px-3">Catatan</th></tr>
             </thead>
             <tbody>${rowsHtml}</tbody>
           </table>
