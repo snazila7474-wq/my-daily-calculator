@@ -1,5 +1,5 @@
 // user.js — Entitas User (My Daily Calculated)
-// 3 Tab: 1) Profil & Kondisi Awal | 2) Pemasukan | 3) Pengeluaran & Kesimpulan
+// Bersih (tanpa data tes dummy) | 3 Tab: 1) Profil | 2) Pemasukan | 3) Pengeluaran & Kesimpulan
 
 const GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbyXsQPX7MsFSeSRo90JqW20tk6BerH6zgXhDD0I4kGvVw3JhAO-oCmdAM4iornwbZY/exec";
 
@@ -34,9 +34,15 @@ const MAP_BATAS_PEMASUKAN = {
 const MIN_NOMINAL = 500;
 const MAX_NOMINAL = 50000000;
 
-const STORAGE_KEY_DAILY = "mdc_daily_30_entries";
-const STORAGE_KEY_INCOME = "mdc_user_income_entries";
-const STORAGE_KEY_PROFIL = "mdc_user_profil_awal";
+// Versi v2 agar data tes lama otomatis bersih / mulai dari Rp 0
+const STORAGE_KEY_DAILY = "mdc_daily_30_entries_v2";
+const STORAGE_KEY_INCOME = "mdc_user_income_entries_v2";
+const STORAGE_KEY_PROFIL = "mdc_user_profil_awal_v2";
+
+// Bersihkan sisa key lama jika masih ada
+localStorage.removeItem("mdc_daily_30_entries");
+localStorage.removeItem("mdc_user_income_entries");
+localStorage.removeItem("mdc_user_profil_awal");
 
 let userActiveTab = "pengeluaran"; // 'profil' | 'pemasukan' | 'pengeluaran'
 
