@@ -1,7 +1,7 @@
 // user.js — Entitas User (My Daily Calculated)
 // 3 Tab: 1) Profil & Kondisi Awal | 2) Pemasukan | 3) Pengeluaran & Kesimpulan
 
-const GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbzPeYz3aTn_inTlpNcT9RlVp3rNQEEUvimX8fTOCGvfu80GXc21_B1KJFcBNIeth2WK/exec";
+const GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbyXsQPX7MsFSeSRo90JqW20tk6BerH6zgXhDD0I4kGvVw3JhAO-oCmdAM4iornwbZY/exec";
 
 async function fetchMasterUsersFromSheet() {
   const res = await fetch(GAS_WEBAPP_URL, { redirect: "follow" });
@@ -422,7 +422,6 @@ function renderUserDashboard(session) {
 
     bodyHtml = `
       <div class="space-y-6">
-        <!-- Ringkasan Saldo & Statistik -->
         <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
           <div class="bg-white p-4 rounded-2xl border border-slate-200"><p class="text-[11px] text-slate-500 uppercase">Sisa Saldo</p><p class="text-xl font-bold ${saldo < 0 ? "text-rose-600" : "text-emerald-700"} mt-1">Rp ${Math.round(saldo).toLocaleString("id-ID")}</p></div>
           <div class="bg-white p-4 rounded-2xl border border-slate-200"><p class="text-[11px] text-slate-500 uppercase">Total Pengeluaran</p><p class="text-xl font-bold text-teal-700 mt-1">Rp ${Math.round(stat.totalPengeluaran).toLocaleString("id-ID")}</p></div>
@@ -430,7 +429,6 @@ function renderUserDashboard(session) {
           <div class="bg-white p-4 rounded-2xl border border-slate-200"><p class="text-[11px] text-slate-500 uppercase">Progres 30 Hari</p><p class="text-xl font-bold mt-1">${stat.hariTerisi} / 30 Hari</p></div>
         </div>
 
-        <!-- Form Input & Tabel Riwayat Pengeluaran -->
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div class="lg:col-span-5 bg-white p-6 rounded-2xl border border-slate-200">
             <h2 class="text-lg font-bold mb-1">Input Pengeluaran Harian</h2>
@@ -463,7 +461,6 @@ function renderUserDashboard(session) {
           </div>
         </div>
 
-        <!-- Kesimpulan, Statistik & Grafik -->
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div class="bg-white p-6 rounded-2xl border border-slate-200">
             <p class="text-xs font-semibold text-slate-500 uppercase mb-1">Kendala Utama (Berbasis Statistik)</p>
