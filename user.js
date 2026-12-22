@@ -1,5 +1,5 @@
 // user.js — Entitas User (My Daily Calculated)
-// 3 Tab Terpisah: 1) Profil & Kondisi (Updateable) | 2) Pencatatan 30 Hari (Multi-input/hari + Waktu) | 3) Kesimpulan & Keputusan Otomatis
+// Fitur: 3 Tab Terpisah + Validasi Input Ketat + Format Titik Ribuan Otomatis + IQR Outlier + Median/Mean/SD + Hapus Data
 
 const GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbzPeYz3aTn_inTlpNcT9RlVp3rNQEEUvimX8fTOCGvfu80GXc21_B1KJFcBNIeth2WK/exec";
 
@@ -21,6 +21,18 @@ const OPSI_TEMPAT = ["Kost", "Rumah", "Asrama", "Kontrakan"];
 const OPSI_SUMBER_DANA = ["Orang Tua atau Wali", "Orang Tua atau Wali, Penghasilan Sendiri", "Beasiswa", "Penghasilan Sendiri"];
 const OPSI_PEMASUKAN = ["< Rp 500.000", "Rp 500.000 - 1.000.000", ">Rp 1.000.000", "Rp 1.000.000 - 1.500.000", "> Rp 1.500.000"];
 
+// Mapping batas nominal pemasukan bulanan untuk evaluasi rasio pengeluaran
+const MAP_BATAS_PEMASUKAN = {
+  "< Rp 500.000": 500000,
+  "Rp 500.000 - 1.000.000": 1000000,
+  ">Rp 1.000.000": 1250000,
+  "Rp 1.000.000 - 1.500.000": 1500000,
+  "> Rp 1.500.000": 2000000,
+};
+
+const MIN_NOMINAL = 500;
+const MAX_NOMINAL = 10000000; // Batas kewajaran Rp 10 juta per transaksi harian mahasiswa
+
 const STORAGE_KEY_DAILY = "mdc_daily_30_entries";
 const STORAGE_KEY_PROFIL = "mdc_user_profil_awal";
 
@@ -28,17 +40,18 @@ let userActiveTab = "harian"; // 'profil' | 'harian' | 'kesimpulan'
 
 function getNowDate() {
   const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
 function getNowTime() {
   const now = new Date();
-  const hh = String(now.getHours()).padStart(2, "0");
-  const mm = String(now.getMinutes()).padStart(2, "0");
-  return `${hh}:${mm}`;
+  return `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+}
+
+// Format titik ribuan otomatis saat mengetik (misal 6000 -> 6.000)
+function formatInputRupiah(el) {
+  const digits = el.value.replace(/\D/g, "");
+  el.value = digits ? Number(digits).toLocaleString("id-ID") : "";
 }
 
 function getUserProfil(userId) {
@@ -62,19 +75,21 @@ function saveUserProfilLocal(userId, profil) {
 
 function getUserDailyEntries(userId) {
   const all = JSON.parse(localStorage.getItem(STORAGE_KEY_DAILY) || "[]");
-  return all
-    .filter((e) => e.userId === userId)
-    .sort((a, b) => {
-      const keyA = `${a.tanggal} ${a.jam || "00:00"}`;
-      const keyB = `${b.tanggal} ${b.jam || "00:00"}`;
-      return keyA.localeCompare(keyB);
-    });
+  return all.filter((e) => e.userId === userId).sort((a, b) => `${a.tanggal} ${a.jam || "00:00"}`.localeCompare(`${b.tanggal} ${b.jam || "00:00"}`));
 }
 
 function saveUserDailyLocal(entry) {
   let all = JSON.parse(localStorage.getItem(STORAGE_KEY_DAILY) || "[]");
   all.push(entry);
   localStorage.setItem(STORAGE_KEY_DAILY, JSON.stringify(all));
+}
+
+function deleteUserDailyEntry(timestamp, userId) {
+  if (!confirm("Hapus transaksi ini dari riwayat lokal?")) return;
+  let all = JSON.parse(localStorage.getItem(STORAGE_KEY_DAILY) || "[]");
+  all = all.filter((e) => !(e.userId === userId && e.timestamp === timestamp));
+  localStorage.setItem(STORAGE_KEY_DAILY, JSON.stringify(all));
+  renderUserDashboard(getSession());
 }
 
 async function kirimKeSpreadsheet(payload) {
@@ -92,32 +107,47 @@ async function kirimKeSpreadsheet(payload) {
 }
 
 // ==========================================
-// STATISTICAL ENGINE & KESIMPULAN OTOMATIS
+// STATISTICAL ENGINE AKURAT (MEAN, MEDIAN, SD, IQR OUTLIER)
 // ==========================================
+function hitungPercentile(sortedArr, p) {
+  if (!sortedArr.length) return 0;
+  const idx = (sortedArr.length - 1) * p;
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  return sortedArr[lo] + (sortedArr[hi] - sortedArr[lo]) * (idx - lo);
+}
+
 function hitungStatistik(entries) {
-  if (!entries.length) {
+  const validEntries = entries.filter((e) => Number.isFinite(Number(e.nominal)) && Number(e.nominal) > 0);
+  if (!validEntries.length) {
     return {
       hariTerisi: 0,
       totalTransaksi: 0,
       totalPengeluaran: 0,
       rataHarian: 0,
       medianHarian: 0,
-      kategoriTerbesar: "Belum ada data",
+      sdHarian: 0,
+      minHarian: 0,
+      maxHarian: 0,
+      outlierCount: 0,
+      kategoriTerbesar: "-",
       nominalTerbesar: 0,
       persenPrimer: 0,
       persenGayaHidup: 0,
       pengeluaranPerHari: {},
       perKategori: {},
+      adaEkstrem: false,
     };
   }
+
   const perHari = {};
   const perKategori = {};
   let totalPrimer = 0,
     totalGayaHidup = 0,
     totalPengeluaran = 0;
 
-  entries.forEach((e) => {
-    const nom = Number(e.nominal || 0);
+  validEntries.forEach((e) => {
+    const nom = Number(e.nominal);
     totalPengeluaran += nom;
     perHari[e.tanggal] = (perHari[e.tanggal] || 0) + nom;
     perKategori[e.kategori] = (perKategori[e.kategori] || 0) + nom;
@@ -128,26 +158,48 @@ function hitungStatistik(entries) {
   const harianVals = Object.values(perHari).sort((a, b) => a - b);
   const hariTerisi = harianVals.length;
   const rataHarian = totalPengeluaran / hariTerisi;
-  const mid = Math.floor(hariTerisi / 2);
-  const medianHarian = hariTerisi % 2 !== 0 ? harianVals[mid] : (harianVals[mid - 1] + harianVals[mid]) / 2;
+  const medianHarian = hitungPercentile(harianVals, 0.5);
+  const minHarian = harianVals[0];
+  const maxHarian = harianVals[hariTerisi - 1];
+
+  let sdHarian = 0;
+  if (hariTerisi > 1) {
+    const variance = harianVals.reduce((s, v) => s + Math.pow(v - rataHarian, 2), 0) / (hariTerisi - 1);
+    sdHarian = Math.sqrt(variance);
+  }
+
+  let outlierCount = 0;
+  if (hariTerisi >= 4) {
+    const q1 = hitungPercentile(harianVals, 0.25);
+    const q3 = hitungPercentile(harianVals, 0.75);
+    const iqr = q3 - q1;
+    const upperFence = q3 + 1.5 * iqr;
+    outlierCount = harianVals.filter((v) => v > upperFence).length;
+  }
 
   const sortedKat = Object.keys(perKategori).sort((a, b) => perKategori[b] - perKategori[a]);
   const kategoriTerbesar = sortedKat[0] || "-";
   const nominalTerbesar = perKategori[kategoriTerbesar] || 0;
   const persenPrimer = totalPengeluaran > 0 ? Math.round((totalPrimer / totalPengeluaran) * 100) : 0;
+  const adaEkstrem = validEntries.some((e) => Number(e.nominal) > MAX_NOMINAL);
 
   return {
     hariTerisi,
-    totalTransaksi: entries.length,
+    totalTransaksi: validEntries.length,
     totalPengeluaran,
     rataHarian,
     medianHarian,
+    sdHarian,
+    minHarian,
+    maxHarian,
+    outlierCount,
     kategoriTerbesar,
     nominalTerbesar,
     persenPrimer,
     persenGayaHidup: 100 - persenPrimer,
     pengeluaranPerHari: perHari,
     perKategori,
+    adaEkstrem,
   };
 }
 
@@ -157,31 +209,53 @@ function buatKesimpulanOtomatis(stat, profil) {
       kendalaUtama: "Belum dapat disimpulkan (input minimal 1 transaksi harian)",
       kategoriTerbesar: "-",
       warna: "slate",
-      keputusan: ["Silakan isi transaksi harian pada tab 'Pencatatan 30 Hari' terlebih dahulu.", "Setelah data masuk, sistem akan menyimpulkan kendala utama dan kategori pengeluaran terbesar secara otomatis."],
+      keputusan: ["Silakan isi transaksi harian pada tab '2. Pencatatan 30 Hari' terlebih dahulu.", "Sistem akan menggunakan Median, Standar Deviasi, dan deteksi Outlier untuk memberi kesimpulan akurat."],
     };
   }
 
-  let kendalaUtama = "Tidak ada kendala signifikan — pengeluaran terkendali";
+  if (stat.adaEkstrem) {
+    return {
+      kendalaUtama: "Terdeteksi data tidak wajar / outlier ekstrem (> Rp 10 juta)",
+      kategoriTerbesar: `${stat.kategoriTerbesar} (Rp ${Math.round(stat.nominalTerbesar).toLocaleString("id-ID")})`,
+      warna: "rose",
+      keputusan: [
+        "Terdapat transaksi dengan nominal ekstrem yang merusak perhitungan rata-rata (mean) dan grafik.",
+        "Silakan kembali ke tab '2. Pencatatan 30 Hari' dan klik tombol 'Hapus' pada transaksi salah ketik tersebut agar analisis kembali akurat.",
+      ],
+    };
+  }
+
+  const batasBulanan = MAP_BATAS_PEMASUKAN[profil.pemasukan] || 1500000;
+  const batasHarianIdeal = Math.round(batasBulanan / 30);
+  const rasioTerpakai = Math.round((stat.totalPengeluaran / batasBulanan) * 100);
+
+  let kendalaUtama = "Pengelolaan sehat — pengeluaran masih di bawah batas aman";
   let warna = "emerald";
   const keputusan = [];
 
   if (stat.persenGayaHidup >= 40) {
     kendalaUtama = "Sulit menahan pengeluaran tidak terencana / gaya hidup";
     warna = "rose";
-    keputusan.push(`Porsi pengeluaran sekunder/gaya hidup mencapai ${stat.persenGayaHidup}%. Batasi maksimal 25-30% dari total pengeluaran.`);
-    keputusan.push(`Kurangi frekuensi transaksi di kategori "${stat.kategoriTerbesar}" selama 7 hari ke depan.`);
-  } else if (stat.totalPengeluaran > 1000000 && profil.pekerjaan === "Tidak Bekerja") {
-    kendalaUtama = "Pengeluaran tinggi sementara pemasukan hanya dari satu sumber";
+    keputusan.push(`Porsi sekunder/gaya hidup mencapai ${stat.persenGayaHidup}% (batas sehat ≤ 30%).`);
+    keputusan.push(`Evaluasi kategori "${stat.kategoriTerbesar}" dan terapkan batas harian berbasis Median: Rp ${Math.round(batasHarianIdeal).toLocaleString("id-ID")}/hari.`);
+  } else if (rasioTerpakai >= 85 && stat.hariTerisi <= 25) {
+    kendalaUtama = "Laju pengeluaran terlalu cepat dibanding pemasukan bulanan";
     warna = "amber";
-    keputusan.push(`Total pengeluaran sudah mencapai Rp ${Math.round(stat.totalPengeluaran).toLocaleString("id-ID")} dengan status ${profil.pekerjaan}.`);
-    keputusan.push(`Terapkan batas harian (daily cap) maksimal Rp ${Math.round(stat.medianHarian).toLocaleString("id-ID")}/hari.`);
+    keputusan.push(`Pengeluaran sudah menyerap ${rasioTerpakai}% dari estimasi pemasukan bulanan (${profil.pemasukan}).`);
+    keputusan.push(`Sisa anggaran ideal sekitar Rp ${Math.max(0, Math.round(batasBulanan - stat.totalPengeluaran)).toLocaleString("id-ID")} untuk sisa bulan.`);
+  } else if (stat.outlierCount > 0) {
+    kendalaUtama = "Pengeluaran harian fluktuatif (terdapat lonjakan ekstrem)";
+    warna = "amber";
+    keputusan.push(`Terdeteksi ${stat.outlierCount} hari dengan pengeluaran jauh di atas kebiasaan normal (outlier IQR).`);
+    keputusan.push(`Gunakan patokan Median (Rp ${Math.round(stat.medianHarian).toLocaleString("id-ID")}/hari) alih-alih Mean untuk menentukan batas harian.`);
   } else if (stat.hariTerisi < 7) {
-    kendalaUtama = "Belum konsisten mencatat pengeluaran secara rutin";
-    warna = "amber";
-    keputusan.push(`Baru ${stat.hariTerisi} hari tercatat (${stat.totalTransaksi} transaksi). Lanjutkan pencatatan hingga 30 hari agar pola bulanan terlihat jelas.`);
+    kendalaUtama = "Data masih sedikit (< 7 hari) — lanjutkan pencatatan";
+    warna = "slate";
+    keputusan.push(`Baru ${stat.hariTerisi} hari tercatat (${stat.totalTransaksi} transaksi). Teruskan hingga 30 hari agar pola bulanan akurat.`);
+    keputusan.push(`Batas harian ideal berdasarkan pemasukan (${profil.pemasukan}) adalah Rp ${batasHarianIdeal.toLocaleString("id-ID")}/hari.`);
   } else {
-    keputusan.push(`Pengelolaanmu sehat: ${stat.persenPrimer}% pengeluaran terserap untuk kebutuhan primer/wajib.`);
-    keputusan.push(`Sisihkan selisih dari rata-rata harian (Rp ${Math.round(stat.rataHarian).toLocaleString("id-ID")}/hari) ke tabungan atau dana darurat.`);
+    keputusan.push(`Proporsi kebutuhan primer sangat baik (${stat.persenPrimer}%).`);
+    keputusan.push(`Median harianmu Rp ${Math.round(stat.medianHarian).toLocaleString("id-ID")}/hari (di bawah batas ideal Rp ${batasHarianIdeal.toLocaleString("id-ID")}/hari).`);
   }
 
   return {
@@ -299,13 +373,20 @@ function renderUserDashboard(session) {
       <div class="space-y-6">
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div class="bg-white p-6 rounded-2xl border border-slate-200">
-            <p class="text-xs font-semibold text-slate-500 uppercase mb-1">Kendala Utama (Otomatis dari Transaksi)</p>
+            <p class="text-xs font-semibold text-slate-500 uppercase mb-1">Kendala Utama (Berbasis Statistik)</p>
             <span class="inline-block mt-1 px-3 py-1.5 rounded-xl text-sm font-bold border ${badgeColors[kesimpulan.warna]}">${kesimpulan.kendalaUtama}</span>
           </div>
           <div class="bg-white p-6 rounded-2xl border border-slate-200">
             <p class="text-xs font-semibold text-slate-500 uppercase mb-1">Kategori Pengeluaran Terbesar</p>
             <p class="text-xl font-bold text-teal-700 mt-1">${kesimpulan.kategoriTerbesar}</p>
           </div>
+        </div>
+
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+          <div class="bg-white p-4 rounded-xl border border-slate-200"><p class="text-[11px] text-slate-500 uppercase">Median Harian</p><p class="text-lg font-bold mt-1">Rp ${Math.round(stat.medianHarian).toLocaleString("id-ID")}</p></div>
+          <div class="bg-white p-4 rounded-xl border border-slate-200"><p class="text-[11px] text-slate-500 uppercase">Mean (Rata-rata)</p><p class="text-lg font-bold mt-1">Rp ${Math.round(stat.rataHarian).toLocaleString("id-ID")}</p></div>
+          <div class="bg-white p-4 rounded-xl border border-slate-200"><p class="text-[11px] text-slate-500 uppercase">Standar Deviasi</p><p class="text-lg font-bold mt-1">Rp ${Math.round(stat.sdHarian).toLocaleString("id-ID")}</p></div>
+          <div class="bg-white p-4 rounded-xl border border-slate-200"><p class="text-[11px] text-slate-500 uppercase">Outlier (IQR)</p><p class="text-lg font-bold mt-1">${stat.outlierCount} Hari</p></div>
         </div>
 
         <div class="bg-white p-6 rounded-2xl border border-slate-200">
@@ -338,12 +419,15 @@ function renderUserDashboard(session) {
           <td class="py-2.5 px-3">${e.kategori}</td>
           <td class="py-2.5 px-3 text-xs">${e.jenis}</td>
           <td class="py-2.5 px-3 text-xs">${e.metode}</td>
-          <td class="py-2.5 px-3 font-semibold text-teal-700">Rp ${Number(e.nominal).toLocaleString("id-ID")}</td>
+          <td class="py-2.5 px-3 font-semibold ${Number(e.nominal) > MAX_NOMINAL ? "text-rose-600" : "text-teal-700"}">Rp ${Number(e.nominal).toLocaleString("id-ID")}</td>
           <td class="py-2.5 px-3 text-xs text-slate-500">${e.catatan || "-"}</td>
+          <td class="py-2.5 px-3 text-right">
+            <button onclick="deleteUserDailyEntry('${e.timestamp}', '${session.id}')" class="text-xs text-rose-600 hover:underline font-medium">Hapus</button>
+          </td>
         </tr>`,
           )
           .join("")
-      : `<tr><td colspan="6" class="py-6 text-center text-slate-400">Belum ada transaksi harian. Mulai isi di formulir.</td></tr>`;
+      : `<tr><td colspan="7" class="py-6 text-center text-slate-400">Belum ada transaksi harian. Mulai isi di formulir.</td></tr>`;
 
     bodyHtml = `
       <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
@@ -357,22 +441,27 @@ function renderUserDashboard(session) {
           <p class="text-2xl font-bold text-teal-700 mt-1">Rp ${Math.round(stat.totalPengeluaran).toLocaleString("id-ID")}</p>
         </div>
         <div class="bg-white p-5 rounded-2xl border border-slate-200">
-          <p class="text-xs text-slate-500 uppercase">Rata-rata / Hari</p>
-          <p class="text-2xl font-bold mt-1">Rp ${Math.round(stat.rataHarian).toLocaleString("id-ID")}</p>
+          <p class="text-xs text-slate-500 uppercase">Median Harian</p>
+          <p class="text-2xl font-bold mt-1">Rp ${Math.round(stat.medianHarian).toLocaleString("id-ID")}</p>
         </div>
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div class="lg:col-span-5 bg-white p-6 rounded-2xl border border-slate-200">
           <h2 class="text-lg font-bold mb-1">Input Pengeluaran Harian</h2>
-          <p class="text-xs text-slate-500 mb-3">Bisa input berkali-kali dalam 1 hari sesuai waktu transaksi.</p>
+          <p class="text-xs text-slate-500 mb-3">Batas validasi: Rp 500 – Rp 10.000.000 per transaksi.</p>
           <div id="userFormMsg" class="hidden mb-3 p-3 rounded-xl text-xs font-medium"></div>
           <form id="userExpenseForm" class="space-y-3">
             <div class="grid grid-cols-2 gap-3">
               <div><label class="text-xs font-semibold">Tanggal</label><input id="uTanggal" type="date" value="${today}" required class="w-full p-2 text-sm border rounded-lg" /></div>
               <div><label class="text-xs font-semibold">Waktu</label><input id="uJam" type="time" value="${nowTime}" required class="w-full p-2 text-sm border rounded-lg" /></div>
             </div>
-            <div><label class="text-xs font-semibold">Nominal (Rp)</label><input id="uNominal" type="number" min="1" required placeholder="25000" class="w-full p-2 text-sm border rounded-lg" /></div>
+            <div>
+              <label class="text-xs font-semibold">Nominal (Rp)</label>
+              <input id="uNominal" type="text" inputmode="numeric" required placeholder="25.000"
+                oninput="formatInputRupiah(this)"
+                class="w-full p-2 text-sm border rounded-lg" />
+            </div>
             <div><label class="text-xs font-semibold">Kategori Pengeluaran</label><select id="uKategori" class="w-full p-2 text-sm border rounded-lg">${KATEGORI_HARIAN.map((k) => `<option value="${k}">${k}</option>`).join("")}</select></div>
             <div class="grid grid-cols-2 gap-3">
               <div><label class="text-xs font-semibold">Jenis Kebutuhan</label><select id="uJenis" class="w-full p-2 text-sm border rounded-lg">${JENIS_KEBUTUHAN.map((j) => `<option value="${j}">${j}</option>`).join("")}</select></div>
@@ -387,7 +476,7 @@ function renderUserDashboard(session) {
           <h2 class="text-lg font-bold mb-3">Riwayat Transaksi Harian (30 Hari)</h2>
           <table class="w-full text-sm text-left">
             <thead class="bg-slate-50 text-xs uppercase text-slate-600">
-              <tr><th class="py-2 px-3">Waktu</th><th class="py-2 px-3">Kategori</th><th class="py-2 px-3">Jenis</th><th class="py-2 px-3">Metode</th><th class="py-2 px-3">Nominal</th><th class="py-2 px-3">Catatan</th></tr>
+              <tr><th class="py-2 px-3">Waktu</th><th class="py-2 px-3">Kategori</th><th class="py-2 px-3">Jenis</th><th class="py-2 px-3">Metode</th><th class="py-2 px-3">Nominal</th><th class="py-2 px-3">Catatan</th><th class="py-2 px-3 text-right">Aksi</th></tr>
             </thead>
             <tbody>${rowsHtml}</tbody>
           </table>
@@ -459,6 +548,17 @@ function renderUserDashboard(session) {
     if (eForm) {
       eForm.addEventListener("submit", async (e) => {
         e.preventDefault();
+        const rawNom = document.getElementById("uNominal").value.replace(/\D/g, "");
+        const nom = Number(rawNom);
+        if (!Number.isFinite(nom) || nom < MIN_NOMINAL || nom > MAX_NOMINAL) {
+          const box = document.getElementById("userFormMsg");
+          if (box) {
+            box.className = "mb-3 p-3 rounded-xl text-xs font-medium bg-rose-50 text-rose-800 border border-rose-200";
+            box.textContent = `Nominal tidak valid! Harus antara Rp ${MIN_NOMINAL.toLocaleString("id-ID")} s.d. Rp ${MAX_NOMINAL.toLocaleString("id-ID")}.`;
+            box.classList.remove("hidden");
+          }
+          return;
+        }
         const btn = document.getElementById("btnSubmitUser");
         btn.disabled = true;
         btn.textContent = "Mengirim...";
@@ -476,7 +576,7 @@ function renderUserDashboard(session) {
           kategori: document.getElementById("uKategori").value,
           jenis: document.getElementById("uJenis").value,
           metode: document.getElementById("uMetode").value,
-          nominal: Number(document.getElementById("uNominal").value),
+          nominal: nom,
           catatan: document.getElementById("uCatatan").value.trim(),
         };
         saveUserDailyLocal(entry);
@@ -486,7 +586,7 @@ function renderUserDashboard(session) {
           const box = document.getElementById("userFormMsg");
           if (box) {
             box.className = "mb-3 p-3 rounded-xl text-xs font-medium bg-emerald-50 text-emerald-800 border border-emerald-200";
-            box.textContent = `Transaksi (${tgl} ${jam}) Rp ${entry.nominal.toLocaleString("id-ID")} tersimpan! (${res.message})`;
+            box.textContent = `Transaksi (${tgl} ${jam}) Rp ${nom.toLocaleString("id-ID")} tersimpan! (${res.message})`;
             box.classList.remove("hidden");
           }
         }, 50);
