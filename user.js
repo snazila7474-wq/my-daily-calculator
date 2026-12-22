@@ -1,7 +1,7 @@
 // user.js — Entitas User (My Daily Calculated / CostWise)
 // 100% terhubung ke Google Spreadsheet (tab Master_Users & 20 tab user)
 
-const GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbwE1dkhwfMimQfbnZJycK0JIYz-DDZHPCInI5cpdvKflkrhoSDr8zVMPPRO8yLd8Umn/exec";
+const GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbzPeYz3aTn_inTlpNcT9RlVp3rNQEEUvimX8fTOCGvfu80GXc21_B1KJFcBNIeth2WK/exec";
 
 // Mengambil daftar 20 akun LANGSUNG dari tab Master_Users di Google Spreadsheet
 async function fetchMasterUsersFromSheet() {
